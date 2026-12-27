@@ -8,6 +8,13 @@ final class AppState: ObservableObject {
     @Published var trayImage: NSImage?
     @Published var claudeUsage: ClaudeUsage?
     @Published var codexUsage: CodexUsage?
+    /// Codex sign-in state as the Codex CLI reports it
+    @Published var codexAccount: CodexService.Account = .unknown
+    /// True while a Codex sign-in waits for you to finish in the browser
+    @Published var codexSigningIn = false
+    /// Last sign-in or sign-out error, shown under the Codex controls
+    @Published var codexAuthMessage: String?
+    @Published var codexCLIPath: String?
     @Published var billingInfo: BillingInfo?
     @Published var adminApiData: AdminApiData?
     @Published var isLoading = false
@@ -107,7 +114,7 @@ final class AppState: ObservableObject {
         defaults.register(defaults: [
             Keys.showClaude: true,
             // Codex is opt-in for existing installs unless Codex is set up on this Mac
-            Keys.showCodex: CodexService().isSignedIn,
+            Keys.showCodex: CodexService().hasAuthFile,
             Keys.showBilling: true,
             Keys.showLog: true,
         ])
@@ -127,7 +134,13 @@ final class AppState: ObservableObject {
         startUpdateChecks()
     }
 
-    var isCodexSignedIn: Bool { codex.isSignedIn }
+    var isCodexSignedIn: Bool {
+        switch codexAccount {
+        case .signedIn: return true
+        case .apiKey, .signedOut, .cliMissing: return false
+        case .unknown: return codex.hasAuthFile
+        }
+    }
 
     private func settingChanged(_ enabled: Bool, key: String) {
         UserDefaults.standard.set(enabled, forKey: key)
@@ -156,7 +169,7 @@ final class AppState: ObservableObject {
         isLoading = true
 
         // Codex is fast (one HTTP call or a file read); run it alongside the Claude fetch.
-        async let codexDone: Void = refreshCodex()
+        async let codexDone: Void = refreshCodex(userInitiated: userInitiated)
         await refreshClaude(userInitiated: userInitiated)
         await codexDone
 
@@ -234,10 +247,16 @@ final class AppState: ObservableObject {
         addLog("Claude (\(source)): \(usage.bars.count) bars (\(authStatus)), tray=\(trayTitle)")
     }
 
-    private func refreshCodex() async {
+    private func refreshCodex(userInitiated: Bool) async {
         guard showCodex else { return }
-        guard let (usage, source) = await codex.fetchUsage() else {
-            addLog("Codex: live and session log both failed — keeping last value")
+        let result = await codex.fetchUsage(userInitiated: userInitiated)
+        syncCodexAccount()
+        guard let (usage, source) = result else {
+            if !isCodexSignedIn, codexUsage == nil {
+                codexTray = "?"
+                updateTrayTitle()
+            }
+            addLog("Codex: all sources failed — keeping last value")
             return
         }
         codexUsage = usage
@@ -245,8 +264,79 @@ final class AppState: ObservableObject {
             codexTray = "\(Int(bar.percentage))%"
         }
         updateTrayTitle()
-        addLog("Codex (\(source == .live ? "live" : "log")): \(usage.bars.map { "\(Int($0.percentage))%" }.joined(separator: "/"))")
+        let sourceName: String
+        switch source {
+        case .live: sourceName = "live"
+        case .appServer: sourceName = "app server"
+        case .log: sourceName = "log"
+        }
+        addLog("Codex (\(sourceName)): \(usage.bars.map { "\(Int($0.percentage))%" }.joined(separator: "/"))")
     }
+
+    // MARK: - Codex sign-in
+
+    private func syncCodexAccount() {
+        if codex.account != .unknown { codexAccount = codex.account }
+    }
+
+    func refreshCodexAccount() async {
+        await codex.refreshAccount()
+        syncCodexAccount()
+        codexCLIPath = await codex.cliURL()?.path
+    }
+
+    /// Runs Codex's ChatGPT sign-in in your browser; Codex saves the login itself.
+    func signInToCodex() async {
+        guard !codexSigningIn else { return }
+        codexSigningIn = true
+        codexAuthMessage = nil
+        addLog("Codex: signing in")
+        let error = await codex.signIn { url in _ = NSWorkspace.shared.open(url) }
+        codexSigningIn = false
+        syncCodexAccount()
+        if let error {
+            codexAuthMessage = error
+            addLog("Codex sign-in: \(error)")
+        } else {
+            addLog("Codex: signed in")
+            await refresh(userInitiated: true)
+        }
+    }
+
+    func cancelCodexSignIn() {
+        codex.cancelSignIn()
+    }
+
+    /// Signs Codex out on this Mac, for the Codex CLI and app too.
+    func signOutOfCodex() async {
+        codexAuthMessage = nil
+        if let error = await codex.signOut() {
+            codexAuthMessage = error
+            addLog("Codex sign-out: \(error)")
+            return
+        }
+        syncCodexAccount()
+        codexUsage = nil
+        codexTray = "?"
+        updateTrayTitle()
+        addLog("Codex: signed out")
+    }
+
+    /// nil goes back to finding the Codex CLI automatically.
+    func setCodexCLIPath(_ path: String?) {
+        if let path {
+            UserDefaults.standard.set(path, forKey: CodexCLI.pathOverrideKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: CodexCLI.pathOverrideKey)
+        }
+        codex.resetCLI()
+        Task {
+            await refreshCodexAccount()
+            await refresh(userInitiated: true)
+        }
+    }
+
+    var codexCLIPathIsCustom: Bool { CodexCLI.overridePath != nil }
 
     /// Admin API (best-effort; enabled by saving a key in Settings). Plain HTTPS, but it pulls
     /// 30 days of aggregates, so it runs every few minutes rather than every tick.

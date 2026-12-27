@@ -7,9 +7,11 @@ final class SettingsWindowController: NSWindowController {
 
     private init(state: AppState) {
         let view = SettingsView().environmentObject(state)
-        let host = NSHostingView(rootView: view)
-        let size = host.fittingSize
-        host.frame = NSRect(origin: .zero, size: size)
+        // The window follows the view's size, so rows that appear later (Codex sign-in
+        // progress, error messages) aren't clipped.
+        let host = NSHostingController(rootView: view)
+        host.sizingOptions = [.preferredContentSize]
+        let size = host.view.fittingSize
 
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size),
@@ -18,7 +20,7 @@ final class SettingsWindowController: NSWindowController {
             defer: false
         )
         window.title = "ClaudeBar Settings"
-        window.contentView = host
+        window.contentViewController = host
         window.center()
         super.init(window: window)
     }
@@ -67,16 +69,16 @@ struct SettingsView: View {
                     .disabled(state.showClaude && !state.showCodex)
                 Toggle("Codex usage", isOn: $state.showCodex)
                     .disabled(state.showCodex && !state.showClaude)
-                if state.showCodex && !state.isCodexSignedIn {
-                    Text("Codex isn't signed in on this Mac (no ~/.codex/auth.json).")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.orange)
-                }
                 Toggle("API credit balance", isOn: $state.showBilling)
                 Toggle("Debug log", isOn: $state.showLog)
             }
 
             Divider()
+
+            if state.showCodex {
+                CodexAccountSettings()
+                Divider()
+            }
 
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -144,5 +146,103 @@ struct SettingsView: View {
         }
         .padding(20)
         .frame(width: 400)
+    }
+}
+
+// MARK: - Codex account
+
+/// Sign in, reconnect or sign out of Codex, and pick the Codex CLI if it isn't found.
+/// The sign-in runs through the Codex CLI, which keeps the login where it always does.
+struct CodexAccountSettings: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Codex Account")
+                .font(.system(size: 13, weight: .medium))
+            Text(statusText)
+                .font(.system(size: 11))
+                .foregroundStyle(statusIsProblem ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+
+            if state.codexSigningIn {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Finish signing in in your browser…")
+                        .font(.system(size: 11))
+                    Spacer()
+                    Button("Cancel") { state.cancelCodexSignIn() }
+                }
+            } else {
+                HStack {
+                    Button(state.isCodexSignedIn ? "Reconnect…" : "Sign In…") {
+                        Task { await state.signInToCodex() }
+                    }
+                    .disabled(state.codexAccount == .cliMissing)
+                    if state.isCodexSignedIn {
+                        Button("Sign Out") { Task { await state.signOutOfCodex() } }
+                            .help("Signs Codex out on this Mac, for the Codex CLI and app too")
+                    }
+                    Spacer()
+                }
+            }
+
+            if let message = state.codexAuthMessage {
+                Text(message)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 6) {
+                Text("Codex CLI: \(state.codexCLIPath ?? "not found")")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button("Choose…") { chooseCLI() }
+                if state.codexCLIPathIsCustom {
+                    Button("Reset") { state.setCodexCLIPath(nil) }
+                }
+            }
+            Text("Signing in runs the Codex CLI\u{2019}s own ChatGPT login, so Codex stores it as usual: in ~/.codex/auth.json, or in the macOS Keychain if Codex\u{2019}s config.toml sets cli_auth_credentials_store = \"keyring\".")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .task { await state.refreshCodexAccount() }
+    }
+
+    private var statusText: String {
+        switch state.codexAccount {
+        case .signedIn(let email, let plan):
+            let who = email ?? "Signed in"
+            return plan.map { "\(who) · \($0.capitalized)" } ?? who
+        case .apiKey: return "Codex uses an API key. Sign in with ChatGPT to see plan limits."
+        case .signedOut: return "Not signed in"
+        case .cliMissing: return "Codex CLI not found. Install it, or choose it below."
+        case .unknown: return "Checking…"
+        }
+    }
+
+    private var statusIsProblem: Bool {
+        switch state.codexAccount {
+        case .apiKey, .signedOut, .cliMissing: return true
+        case .signedIn, .unknown: return false
+        }
+    }
+
+    private func chooseCLI() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose the Codex CLI"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        panel.treatsFilePackagesAsDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: "/opt/homebrew/bin")
+        NSApp.activateCompat()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        state.setCodexCLIPath(url.path)
     }
 }

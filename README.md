@@ -14,7 +14,7 @@ A native macOS menu bar app that shows your Claude (and optionally Codex) usage 
 
 - **Menu bar percentage** — shows your 5-hour session usage (e.g. `62%`) directly in the menu bar; with Codex enabled, a compact two-line `C 62%` / `X 18%`
 - **Usage bars** — Claude session and weekly limits with reset timers
-- **Codex usage** — ChatGPT plan 5-hour and weekly Codex limits (uses your existing Codex sign-in)
+- **Codex usage** — ChatGPT plan Codex limits (uses your existing Codex sign-in, or sign in, reconnect and sign out from Settings)
 - **API credit balance** — read from platform.claude.com every 30 minutes, and when you open the popover
 - **Admin API tab** — 30-day token usage, cost breakdown by model, and credit balance (requires Admin API key)
 - **Auto-refresh** — updates every 60 seconds, pauses while your Mac is asleep or locked
@@ -85,7 +85,9 @@ You log in to claude.ai and platform.claude.com once, in ClaudeBar's own login w
 
 **Battery:** refreshes pause while your Mac is asleep, its display is off, the screen is locked, or you've switched users, and resume when you're back. Failed refreshes back off (1, 2, 5, then 10 minutes) instead of retrying every minute.
 
-**Codex:** usage comes from ChatGPT's usage endpoint, using the sign-in Codex stores in `~/.codex/auth.json` (read-only — ClaudeBar never modifies it). If that fails, it reads the most recent rate-limit snapshot from Codex's session logs in `~/.codex/sessions`.
+**Codex:** usage comes from ChatGPT's usage endpoint, using the sign-in Codex stores in `~/.codex/auth.json` (read-only — ClaudeBar never modifies it). If that token has expired, or Codex keeps its login in the Keychain instead of `auth.json`, ClaudeBar asks the Codex CLI's app server (`codex app-server`) for the limits, at most every 5 minutes; Codex renews the token itself. As a last resort it reads the most recent rate-limit snapshot from Codex's session logs in `~/.codex/sessions`.
+
+**Codex sign-in:** Settings → Codex Account has Sign In / Reconnect and Sign Out. They run the Codex CLI's own ChatGPT login through its app server, so the login is stored wherever Codex normally keeps it (`~/.codex/auth.json`, or the macOS Keychain if `~/.codex/config.toml` sets `cli_auth_credentials_store = "keyring"`) and the Codex CLI and app share it. ClaudeBar finds the CLI in the usual install places (Homebrew, npm, nvm, the Codex app); if yours is elsewhere, choose it in Settings.
 
 ## Privacy
 
@@ -93,7 +95,7 @@ All data stays on your machine. No analytics, no telemetry. The app only makes o
 - `claude.ai` — usage data
 - `platform.claude.com` — credit balance
 - `api.anthropic.com` — Claude usage (OAuth) and Admin API (if key configured)
-- `chatgpt.com` — Codex usage (only if Codex display is enabled)
+- `chatgpt.com` — Codex usage (only if Codex display is enabled); the Codex CLI it runs also talks to `chatgpt.com` and `auth.openai.com`
 - `api.github.com` / `github.com` — update checks and downloads
 
 ---
