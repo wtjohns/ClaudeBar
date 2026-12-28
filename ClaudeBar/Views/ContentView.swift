@@ -107,14 +107,59 @@ struct ContentView: View {
                         .padding(.horizontal, 12)
                         .padding(.bottom, 6)
                 }
-            } else if state.isLoading {
+                if !state.codexSigningIn, state.codexAccount == .signedOut {
+                    // Old numbers from the session log; the login itself is gone
+                    loginPrompt("Codex is signed out — reconnect") {
+                        Task { await state.signInToCodex() }
+                    }
+                }
+            } else if state.isLoading && !state.codexSigningIn {
                 loadingRow
-            } else {
-                Text(state.isCodexSignedIn ? "Codex usage unavailable" : "Sign in to Codex to see usage")
+            } else if !state.codexSigningIn {
+                codexProblemRow
+            }
+            if state.codexSigningIn {
+                HStack(spacing: 6) {
+                    ProgressView().scaleEffect(0.6)
+                    Text("Finish signing in in your browser…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Cancel") { state.cancelCodexSignIn() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.blue)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    /// No Codex numbers: say why, with the fix one click away.
+    @ViewBuilder
+    private var codexProblemRow: some View {
+        switch state.codexAccount {
+        case .cliMissing:
+            loginPrompt("Codex CLI not found — choose it in Settings") { openSettings() }
+        case .apiKey:
+            loginPrompt("Codex uses an API key — sign in with ChatGPT") {
+                Task { await state.signInToCodex() }
+            }
+        case .signedIn:
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Codex usage unavailable")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.top, 8)
+                loginPrompt("Reconnect Codex") { Task { await state.signInToCodex() } }
+            }
+        case .signedOut, .unknown:
+            if state.isCodexSignedIn {
+                loginPrompt("Codex usage unavailable — reconnect") { Task { await state.signInToCodex() } }
+            } else {
+                loginPrompt("Sign in to Codex to see usage") { Task { await state.signInToCodex() } }
             }
         }
     }
